@@ -102,11 +102,11 @@ def extract_transactions(cale_pdf):
 
         # Added ID field for JSON formatting
         transactions.append({
-            "transaction_id": idx + 1,
+            "id_tranzactie": idx + 1,
             "data": day,
-            "description": description,
-            "sum": sum,
-            "is_credit": is_credit
+            "descriere": description,
+            "suma": sum,
+            "este_credit": is_credit
         })
 
     return transactions
@@ -133,9 +133,9 @@ def process_pdf_directory(source_directory, output_directory):
         extracted_transactions = extract_transactions(pdf_path)
 
         json_obj = {
-            "pdf_name": pdf_name,
-            "numar_total_transactions": len(extracted_transactions),
-            "transactions": extracted_transactions
+            "nume_pdf": pdf_name,
+            "numar_total_tranzactii": len(extracted_transactions),
+            "tranzactii": extracted_transactions
         }
 
         json_name = os.path.splitext(pdf_name)[0] + ".json"
