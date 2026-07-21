@@ -1,20 +1,20 @@
+import os
 import re
+import json
 import pypdf
 
-def extrage_tranzactii_unicredit(cale_pdf):
-    tranzactii = []
+def extract_transactions(cale_pdf):
+    """
+	Takes the pdf and reads each line from it. It returns a list of
+    transactions in which each transaction is a dictionary that has info
+    about the date, the details and the sum of the respective transaction.
+    """
+    transactions = []
 
-    # Expresie regulată (Regex) pentru a recunoaște începutul unui rând de tranzacție
-    # Caută un tipar de genul: una sau două cifre (ziua), urmate de 3 litere (luna), urmate de 4 cifre (anul)
-    # Ex: "12 IUL 2026" sau "05 AUG 2026"
-    regex_data = re.compile(r'^(\d{2})\s+[a-z]{3}\s+\d{4}')
+    regex_date = re.compile(r'^(\d{2})\s+[a-z]{3,12}\s+\d{4}')
+    regex_sum = re.compile(r'\b\d{1,3}(?:,\d{3})*\.\d{2}(?!\.\d)\b')
 
-	# Caută cifre care pot avea virgulă ca separator de mii, urmate obligatoriu de punct și exact 2 zecimale.
-	# Acceptă formate ca: "0.51", "1,250.00", "999,999.99" sau chiar mai mari.
-    regex_suma = re.compile(r'\b\d{1,3}(?:,\d{3})*\.\d{2}\b')
-
-    # Definirea listei de cuvinte de zgomot (o pui la începutul scriptului sau funcției)
-    cuvinte_zgomot = ["UniCredit Bank", "unicredit.ro", "Pagina",
+    noise_words = ["UniCredit Bank", "unicredit.ro", "page",
                       "Extras", "Bancă", "Capital", "Operator",
                       "Bulevardul", "Sector", "Tel:", "Nume,",
                       "Petruț", "Șef", "Administrare", "DATA",
@@ -24,99 +24,129 @@ def extrage_tranzactii_unicredit(cale_pdf):
                       "TIP CONT", "IBAN", "MONEDA", "EXTRAS",
                       "SUMAR", "Tranzacții", "RON", "Sume", "Sold"]
 
-    blocuri_tranzactii = []
-    bloc_curent = ""
-
-    ignora_linia_urmatoare = False
+    # A transaction block contains all the text from one date to the next one
+    transactions_blocks = []
+    current_block = ""
+    ignore_next_line = False
 
     try:
         with open(cale_pdf, "rb") as f:
-            cititor = pypdf.PdfReader(f)
+            reader = pypdf.PdfReader(f)
 
-            for index_pagina, pagina in enumerate(cititor.pages):
-                text_brut = pagina.extract_text()
-                if not text_brut:
+            for page in reader.pages:
+                plain_text = page.extract_text()
+                if not plain_text:
                     continue
 
-                if bloc_curent:
-                    blocuri_tranzactii.append(bloc_curent)
-                    bloc_curent = ""
+                if current_block:
+                    transactions_blocks.append(current_block)
+                    current_block = ""
 
-                linii = text_brut.split("\n")
-                ignora_linia_urmatoare = False
+                lines = plain_text.split("\n")
+                ignore_next_line = False
 
-                for linie in linii:
-                    linie = linie.strip()
+                for line in lines:
+                    line = line.strip()
 
-                    if ignora_linia_urmatoare:
-                        ignora_linia_urmatoare = False
+                    if ignore_next_line:
+                        ignore_next_line = False
                         continue
 
-                    # Ignorăm zgomotul evident (antet/subsol)
-                    if any(cuvant in linie for cuvant in cuvinte_zgomot) or not linie:
-                        if "Sold inițial" in linie or "Sold final" in linie or "Sume debitate" in linie or "Sume creditate" in linie:
-                            ignora_linia_urmatoare = True
+                    # The lines that contain info that has nothing to do with the
+                    # transactions are ignored
+                    if any(word in line for word in noise_words) or not line:
+                        if any(x in line for x in ["Sold inițial", "Sold final", "Sume debitate", "Sume creditate", "Sold initial"]):
+                            ignore_next_line = True
                         continue
 
-                    # Verificăm dacă linia curentă începe cu o dată. Dacă nu, o ignorăm (sărim peste antet/subsol).
-                    potrivire_data = regex_data.match(linie)
-                    if potrivire_data:
-                        if bloc_curent:
-                            blocuri_tranzactii.append(bloc_curent)
-                        bloc_curent = linie # Începem un bloc nou cu linia datei
+                    if re.search(r'\d{2}\.\d{2}\.\d{4}', line):
+                        continue
+
+                    match_date = regex_date.match(line)
+                    if match_date:
+                        if current_block:
+                            transactions_blocks.append(current_block)
+                        current_block = line
                     else:
-                        if bloc_curent:
-                            bloc_curent += " " + linie
+                        if current_block:
+                            current_block += " " + line
 
-            if bloc_curent:
-                blocuri_tranzactii.append(bloc_curent)
+            if current_block:
+                transactions_blocks.append(current_block)
 
     except Exception as e:
-        print(f"Eroare la citirea PDF-ului: {e}")
+        print(f"Eroare la citirea PDF-ului {cale_pdf}: {e}")
         return []
 
-    for bloc in blocuri_tranzactii:
-        potrivire_data = regex_data.match(bloc)
-        if not potrivire_data:
+    for idx, block in enumerate(transactions_blocks):
+        match_date = regex_date.match(block)
+        if not match_date:
             continue
 
-        ziua = int(potrivire_data.group(1))
+        day = int(match_date.group(1))
+        sums_found = regex_sum.findall(block)
 
-        # Extragem toate sumele din acest bloc concentrat
-        sume_gasite = regex_suma.findall(bloc)
-
-        if sume_gasite:
-            suma = sume_gasite[-1]  # Suma tranzacției este garantat ultima din bloc
-
-            # Curățăm blocul eliminând data de la început și suma de la sfârșit
-            text_curat = regex_data.sub('', bloc)  # Scoatem data
-            # Folosim un regex basic ca să eliminăm doar ultima apariție a sumei
-            text_curat = re.sub(rf'\s*{re.escape(suma)}\s*$', '', text_curat).strip()
-
-            descriere = re.sub(r'\s+', ' ', text_curat)[:250]  # Formatare fină
+        if sums_found:
+            formatted_sum = sums_found[-1]
+            sum = formatted_sum.replace(',', '')
+            clean_text = regex_date.sub('', block)
+            clean_text = re.sub(rf'\s*{re.escape(formatted_sum)}\s*$', '', clean_text).strip()
+            description = re.sub(r'\s+', ' ', clean_text)[:250]
         else:
-            suma = "0.00"
-            descriere = regex_data.sub('', bloc).strip()[:250]
+            sum = "0.00"
+            description = regex_date.sub('', block).strip()[:250]
 
-        # Stabilim tipul tranzacției pe baza cuvintelor cheie din descriere
-        este_incasare = True
-        if any(cuvant in descriere.upper() for cuvant in ["COM", "PLATA", "CUMPARARE"]):
-            este_incasare = False
+        is_credit = True
+        if any(word in description.upper() for word in ["COM", "PLATA", "CUMPARARE"]):
+            is_credit = False
 
-        tranzactii.append({
-            "ziua": ziua,
-            "descriere": descriere,
-            "suma": suma,
-            "este_incasare": este_incasare
+        # Added ID field for JSON formatting
+        transactions.append({
+            "transaction_id": idx + 1,
+            "data": day,
+            "description": description,
+            "sum": sum,
+            "is_credit": is_credit
         })
 
-    return tranzactii
+    return transactions
 
-# --- TESTARE LOCALĂ ---
-# Rulează asta pe laptopul tău cu un extras de test numit 'extras.pdf'
-rezultate = extrage_tranzactii_unicredit("../test_data/Mai_2026.pdf")
+def process_pdf_directory(source_directory, output_directory):
+    """
+    Reads all the PDFs from the directory provided. It generates JSON objects,
+    structures and saves them.
+    """
+    if not os.path.exists(output_directory):
+        os.makedirs(output_directory)
 
-print("--- TRANZACȚII EXTRASE ---")
-for t in rezultate:
-    tip = "Credit" if t["este_incasare"] else "Debit"
-    print(f"Ziua: {t['ziua']} | Descriere: {t['descriere']} | Suma: {t['suma']} ({tip})")
+    if not os.path.exists(source_directory):
+        print(f"Eroare: Folderul {source_directory} nu există.")
+        return
+
+    files = os.listdir(source_directory)
+    pdfs = [f for f in files if f.lower().endswith('.pdf')]
+
+    print(f"Am găsit {len(pdfs)} fișiere PDF în {source_directory}...")
+
+    for pdf_name in pdfs:
+        pdf_path = os.path.join(source_directory, pdf_name)
+        extracted_transactions = extract_transactions(pdf_path)
+
+        json_obj = {
+            "pdf_name": pdf_name,
+            "numar_total_transactions": len(extracted_transactions),
+            "transactions": extracted_transactions
+        }
+
+        json_name = os.path.splitext(pdf_name)[0] + ".json"
+        output_json_path = os.path.join(output_directory, json_name)
+
+        with open(output_json_path, "w", encoding="utf-8") as f_json:
+            json.dump(json_obj, f_json, indent=4, ensure_ascii=False)
+
+        print(f"Generat JSON succes: {json_name}")
+
+# At runtime the program processes the whole test_data directory and places
+# the output files in the
+if __name__ == "__main__":
+    process_pdf_directory("../test_data", "../output_json")
